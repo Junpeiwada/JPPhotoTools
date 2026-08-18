@@ -12,8 +12,10 @@ let package = Package(
         .library(name: "RawTrashCore", targets: ["RawTrashCore"]),
     ],
     targets: [
-        // RAW/JPG ペア仕分けロジック。UI 非依存・FileManager のみで完結（外部依存なし）。
-        // 元 Electron 実装（RAW-Trash の src/main/sorter.ts）を 1:1 で Swift へ移植したもの。
+        // RAW/JPG ペア仕分けロジック（RawTrash）と DJI パノラマ分離（DJIPanorama）。UI 非依存。
+        // 仕分けは元 Electron 実装（RAW-Trash の src/main/sorter.ts）を 1:1 で Swift へ移植したもの。
+        // パノラマ判定は画像のピクセルサイズを読むため ImageIO（macOS 標準）を使う。
+        // サードパーティ依存は無い。
         .target(name: "RawTrashCore"),
         .testTarget(
             name: "RawTrashCoreTests",

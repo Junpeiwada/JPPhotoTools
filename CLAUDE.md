@@ -8,7 +8,7 @@ JPPhotoTools は、撮影後の写真ワークフローを一本化する **macO
 
 | タブ | 機能 | 由来アプリ | Core |
 |------|------|-----------|------|
-| 取り込み・整理 | RAW/JPG ペアの仕分け、孤立 RAW の退避 | RAW-Trash | RawTrashCore |
+| 取り込み・整理 | RAW/JPG ペアの仕分け、孤立 RAW の退避、DJI SD カードの種類別仕分け（パノラマ自動分離） | RAW-Trash | RawTrashCore |
 | ジオタグ | GPX・地図・マッチングで GPS/日時タグを書き込み | GeoTagger | GeoTaggerCore |
 | HEIC 変換 | ゲインマップ付き HEIC の生成（HDR 生転写・SDR→HDR 合成） | GainForge | GainForgeCore |
 | リサイズ書き出し | 共有用に高品質 JPEG リサイズ | JpegResizer | JpegResizerCore |
