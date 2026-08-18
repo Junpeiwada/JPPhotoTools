@@ -5,6 +5,10 @@
 #   Tools/release.sh <version> [-y]
 #   例: Tools/release.sh 1.2.0
 #
+# バージョンを省略して実行すると、現在のバージョンを表示したうえで、パッチを 1 つ
+# 上げた値を既定値として尋ねる（Enter だけで確定できる）。VSCode の npm パネルから
+# クリック実行する場合はこの経路になる。
+#
 # やること:
 #   1. App/project.yml の MARKETING_VERSION を <version> に更新
 #   2. xcodegen が入っていれば再生成して yml の妥当性を早期検証（.xcodeproj は Git 管理外）
@@ -38,12 +42,33 @@ for arg in "$@"; do
   esac
 done
 
+# --- 現在のバージョンを読む ---
+# 次に何番を打つか決める材料なので、入力を尋ねる前に読む。
+if [ ! -f "${PROJECT_YML}" ]; then
+  echo "エラー: ${PROJECT_YML} が見つかりません。" >&2
+  exit 1
+fi
+CURRENT="$(grep -E '^\s*MARKETING_VERSION:' "${PROJECT_YML}" | head -1 | sed -E 's/.*"([^"]*)".*/\1/')"
+
+# 既定値はパッチを 1 つ上げた版。現在の値が X.Y.Z 形式で読めたときだけ提示する。
+SUGGESTED=""
+if [[ "${CURRENT}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+  SUGGESTED="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$(( BASH_REMATCH[3] + 1 ))"
+fi
+
 # バージョン未指定なら、端末なら対話で尋ねる（VSCode の npm パネルからクリック実行した
 # 場合など引数を渡せないケース向け）。端末でなければエラーにする。
 if [ -z "${VERSION}" ]; then
   if [ -t 0 ]; then
-    printf "リリースするバージョンを入力してください（例: 1.2.0）: "
-    read -r VERSION
+    echo "現在のバージョン: ${CURRENT:-不明}"
+    if [ -n "${SUGGESTED}" ]; then
+      printf "リリースするバージョンを入力 [%s]: " "${SUGGESTED}"
+      read -r VERSION
+      VERSION="${VERSION:-${SUGGESTED}}"   # 空入力なら既定値を採る
+    else
+      printf "リリースするバージョンを入力してください（例: 1.2.0）: "
+      read -r VERSION
+    fi
   fi
 fi
 if [ -z "${VERSION}" ]; then
@@ -59,11 +84,6 @@ fi
 TAG="v${VERSION}"
 
 # --- 事前チェック ---
-if [ ! -f "${PROJECT_YML}" ]; then
-  echo "エラー: ${PROJECT_YML} が見つかりません。" >&2
-  exit 1
-fi
-
 BRANCH="$(git branch --show-current)"
 if [ "${BRANCH}" != "main" ]; then
   echo "警告: 現在のブランチは '${BRANCH}' です（通常は main でリリースします）。" >&2
@@ -82,9 +102,17 @@ if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
   exit 1
 fi
 
-CURRENT="$(grep -E '^\s*MARKETING_VERSION:' "${PROJECT_YML}" | head -1 | sed -E 's/.*"([^"]*)".*/\1/')"
 echo "現在のバージョン: ${CURRENT:-不明}"
 echo "新しいバージョン: ${VERSION}（タグ ${TAG}）"
+
+# 番号を戻す・据え置くのはたいてい打ち間違い。タグ重複チェックでは拾えないので警告する
+# （更新の配信順が壊れるだけで発火自体は可能なため、止めずに判断を委ねる）。
+if [ -n "${CURRENT}" ] && [ "${VERSION}" = "${CURRENT}" ]; then
+  echo "警告: 指定バージョンは現在と同じです（${CURRENT}）。" >&2
+elif [ -n "${CURRENT}" ] \
+  && [ "$(printf '%s\n%s\n' "${CURRENT}" "${VERSION}" | sort -V | tail -1)" = "${CURRENT}" ]; then
+  echo "警告: 指定バージョン ${VERSION} は現在の ${CURRENT} より古いです。" >&2
+fi
 
 # --- 発射確認（push はリリースを本番発火するため）---
 if [ "${ASSUME_YES}" -ne 1 ]; then

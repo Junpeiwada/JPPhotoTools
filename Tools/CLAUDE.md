@@ -40,12 +40,17 @@ python3 Tools/GenDocsToc/gen_toc.py --dry-run <target.md>  # 差分確認（書�
 ```bash
 Tools/release.sh 1.2.0        # App/project.yml のバージョン更新 → コミット → タグ v1.2.0 を push
 Tools/release.sh 1.2.0 -y     # 確認プロンプトを省略
+Tools/release.sh              # バージョン省略。現在の版を表示し、次のパッチ版を既定値に尋ねる
 Tools/release.sh --help       # 詳細
 
 # ルートの package.json 経由（VSCode の NPM SCRIPTS パネルからも実行可）
 npm run release -- 1.2.0      # バージョンを渡して発火
-npm run release               # 引数なし。端末ならバージョンを対話入力
+npm run release               # 引数なし。現在の版を表示して対話入力
 ```
 
+バージョンを省略すると、次の番号を決める材料として現在の版を先に表示し、パッチを 1 つ上げた値を
+既定値として提示する（Enter だけで確定）。
+
 push により GitHub Actions の Release ワークフロー（署名・公証・配布・appcast 更新）が発火する。
-ワーキングツリーが汚れている／タグが既存の場合は中断する。詳細は [../Docs/リリース手順.md](../Docs/リリース手順.md)。
+ワーキングツリーが汚れている／タグが既存の場合は中断する。指定番号が現在と同じか古い場合は警告する。
+詳細は [../Docs/リリース手順.md](../Docs/リリース手順.md)。
