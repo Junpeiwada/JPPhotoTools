@@ -3,12 +3,12 @@
     <channel>
         <title>JPPhotoTools</title>
         <item>
-            <title>1.0.3</title>
-            <pubDate>Tue, 18 Aug 2026 23:23:12 +0000</pubDate>
-            <sparkle:version>5</sparkle:version>
-            <sparkle:shortVersionString>1.0.3</sparkle:shortVersionString>
+            <title>1.0.4</title>
+            <pubDate>Sun, 13 Sep 2026 05:51:46 +0000</pubDate>
+            <sparkle:version>6</sparkle:version>
+            <sparkle:shortVersionString>1.0.4</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-            <enclosure url="https://github.com/Junpeiwada/JPPhotoTools/releases/download/v1.0.3/JPPhotoTools-1.0.3.zip" length="7037874" type="application/octet-stream" sparkle:edSignature="u1pgtrarQpCXcdSiqKd9u9k91O7N+oVbQy09jDtfbg/nIYv+DyBvXxMlj0Q2cc5VChI2thq+LVVYZsRqhp77DQ=="/>
+            <enclosure url="https://github.com/Junpeiwada/JPPhotoTools/releases/download/v1.0.4/JPPhotoTools-1.0.4.zip" length="7047067" type="application/octet-stream" sparkle:edSignature="ahHe8J0y/pedRM+0yXf1TuXnF4zW3lCYQnlsvYZE+oGwsHaXbPrzz53k3L2d6R9L3N+7l/8xtdiUHW4be2/EAw=="/>
         </item>
     </channel>
 </rss>
