@@ -25,6 +25,28 @@ public enum ExifReader {
             .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
     }
 
+    /// 走査結果の「指紋」。各ファイルのパス・更新時刻・サイズを連結する。
+    ///
+    /// 前回の指紋と一致すれば、もう一度 EXIF を読み直しても同じ結果になるため走査自体を
+    /// 省ける。タブに戻るたびの自動再走査で、変化がないのに数百枚の EXIF 読み取りと
+    /// マッチングをやり直して選択・スクロール位置を失うのを避けるために使う。
+    ///
+    /// 属性が読めないファイルは -1 を埋めて指紋に残す（列挙から消すと、読めるように
+    /// なった／読めなくなった変化を取りこぼす）。
+    ///
+    /// 属性の取得に `URL.resourceValues` ではなく `FileManager.attributesOfItem` を使う。
+    /// 前者は URL インスタンスに結果をキャッシュするため、同じインスタンスを使い回すと
+    /// ファイルが書き換わっても古い値を返し、指紋が変化しない（テストで実証済み）。
+    public static func folderSignature(of urls: [URL]) -> String {
+        let fm = FileManager.default
+        return urls.map { url in
+            let attrs = try? fm.attributesOfItem(atPath: url.path)
+            let mtime = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? -1
+            let size = (attrs?[.size] as? NSNumber)?.int64Value ?? -1
+            return "\(url.path)|\(mtime)|\(size)"
+        }.joined(separator: "\n")
+    }
+
     /// 1 枚読み取り。DateTimeOriginal / OffsetTimeOriginal（→ OffsetTime フォールバック）/
     /// GPS 有無を取得して PhotoItem に正規化。読めないファイルは datetimeRaw 空で返す
     public static func readPhoto(at url: URL) -> PhotoItem {

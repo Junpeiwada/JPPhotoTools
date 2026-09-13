@@ -6,6 +6,11 @@ import GeoTaggerCore
 /// 右ペインは VSplitView（地図 / プレビュー / 写真テーブル）。
 /// 元 GeoTagger（Electron）の 1 ウィンドウ構成をタブ内の分割ペインで再現する。
 struct GeoTaggerTab: View {
+    /// 親（ContentView）でこのタブが選択されているか。false → true の遷移で写真フォルダを
+    /// 再走査する。TabView は非選択タブのビューも破棄せず保持するため `.onAppear` は
+    /// タブ切替で確実には再発火せず、選択状態を親から受け取って判定する必要がある。
+    let isActive: Bool
+
     @StateObject private var viewModel = GeoTaggerViewModel()
 
     // ペイン寸法（元 app.ts の localStorage 'geo-sidebar-w' / 'geo-bottom-h' 相当）。
@@ -50,21 +55,31 @@ struct GeoTaggerTab: View {
             selectedResult = newResults.first { $0.photo.url == selection }
         }
         .dropDestination(for: URL.self) { urls, _ in
+            // 付与・読み込みの実行中は受け付けない。GPX の追加は matchResults を作り直すため、
+            // 付与の書き込み結果を反映する前の状態で上書きしてしまう（ボタン類は busy で
+            // 無効化されるが、ドロップだけは無効化の網から漏れる）。
+            guard !viewModel.busy else { return false }
             let gpxUrls = urls.filter { $0.pathExtension.lowercased() == "gpx" }
             guard !gpxUrls.isEmpty else { return false }
             viewModel.addGpxFiles(gpxUrls)
             return true
         } isTargeted: { isDropTargeted = $0 }
         .overlay {
-            if isDropTargeted {
+            // busy 中はドロップを拒否するので、受け付けられそうな枠線も出さない。
+            if isDropTargeted && !viewModel.busy {
                 RoundedRectangle(cornerRadius: 12)
                     .strokeBorder(Color.accentColor, lineWidth: 3)
                     .padding(8)
                     .allowsHitTesting(false)
             }
         }
-        .task {
-            viewModel.onFirstAppear()
+        // タブの選択状態が変わるたび（と最初のビュー構築時）に走る。macOS の TabView は
+        // 非選択タブのビューも破棄せず保持し、.onAppear / .task の発火はタブ切替で確実には
+        // 起きないため、親から受け取った選択状態を唯一の起点にする。id を付けているので
+        // ビューが作り直されて再発火しても、ViewModel 側の再入ガードと指紋比較で空振りする。
+        .task(id: isActive) {
+            guard isActive else { return }
+            viewModel.onTabAppear()
         }
     }
 
@@ -83,5 +98,5 @@ struct GeoTaggerTab: View {
 }
 
 #Preview {
-    GeoTaggerTab()
+    GeoTaggerTab(isActive: true)
 }

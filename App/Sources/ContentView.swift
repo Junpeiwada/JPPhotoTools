@@ -37,7 +37,7 @@ struct ContentView: View {
                 .tabItem { Label("取り込み・整理", systemImage: "tray.and.arrow.down") }
                 .tag(Tab.organize)
 
-            GeoTaggerTab()
+            GeoTaggerTab(isActive: selection == .geoTagger)
                 .tabItem { Label("ジオタグ", systemImage: "mappin.and.ellipse") }
                 .tag(Tab.geoTagger)
 

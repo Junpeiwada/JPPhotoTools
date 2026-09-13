@@ -109,7 +109,12 @@ struct GpxSidebarView: View {
                     .font(.caption)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    // ボタン 2 個と横並びで幅を食うため中略が強く効く。全体はツールチップで見せる。
+                    .help(viewModel.photoFolder?.path ?? "—")
                 Spacer()
+                Button("更新") { viewModel.refreshPhotoFolder() }
+                    .disabled(viewModel.busy || viewModel.photoFolder == nil)
+                    .help("写真フォルダをもう一度走査して、増減したファイルを取り込みます")
                 Button("選択…") { choosePhotoFolder() }
                     .disabled(viewModel.busy)
             }
@@ -170,6 +175,9 @@ struct GpxSidebarView: View {
             .disabled(viewModel.tzMode != .manual)
             .frame(maxWidth: 160)
         }
+        // 設定変更は didSet から再マッチを走らせ matchResults を差し替える。付与の実行中に
+        // 触られると、書き込み結果の書き戻しと取り合いになるため他のコントロールと揃えて塞ぐ。
+        .disabled(viewModel.busy)
     }
 
     // MARK: - オプション
@@ -198,6 +206,8 @@ struct GpxSidebarView: View {
             }
             .opacity(viewModel.stationaryGapFill ? 1.0 : 0.4)
         }
+        // tzSection と同じ理由（didSet からの再マッチが付与の書き戻しと競合する）。
+        .disabled(viewModel.busy)
     }
 
     // MARK: - 付与
@@ -213,7 +223,7 @@ struct GpxSidebarView: View {
                     isPresented: $showApplyConfirm,
                     titleVisibility: .visible
                 ) {
-                    Button("書き込む") { Task { await viewModel.runApply() } }
+                    Button("書き込む") { viewModel.startApply() }
                     Button("キャンセル", role: .cancel) {}
                 }
 

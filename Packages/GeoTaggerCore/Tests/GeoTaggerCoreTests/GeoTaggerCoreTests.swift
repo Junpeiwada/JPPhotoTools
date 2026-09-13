@@ -774,3 +774,87 @@ func gpsWriterPreservesExistingGpsWhenOverwriting() throws {
     #expect(opts.stationaryGapMaxDist == 50)
 }
 
+
+// MARK: - ExifReader.folderSignature（走査指紋）
+
+/// テスト用の一時ディレクトリを作り、後片付けまで面倒を見る
+private func withTempDir(_ body: (URL) throws -> Void) throws {
+    let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+        .appendingPathComponent("GeoTaggerCoreTests-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try body(dir)
+}
+
+private func writeFile(_ dir: URL, _ name: String, _ contents: String) throws -> URL {
+    let url = dir.appendingPathComponent(name)
+    try contents.write(to: url, atomically: true, encoding: .utf8)
+    return url
+}
+
+@Test func folderSignatureEmptyForNoFiles() {
+    #expect(ExifReader.folderSignature(of: []) == "")
+}
+
+@Test func folderSignatureStableForUnchangedFiles() throws {
+    try withTempDir { dir in
+        let a = try writeFile(dir, "a.jpg", "aaa")
+        let b = try writeFile(dir, "b.jpg", "bbb")
+        let first = ExifReader.folderSignature(of: [a, b])
+        #expect(ExifReader.folderSignature(of: [a, b]) == first)
+    }
+}
+
+@Test func folderSignatureChangesWhenFileAdded() throws {
+    try withTempDir { dir in
+        let a = try writeFile(dir, "a.jpg", "aaa")
+        let before = ExifReader.folderSignature(of: [a])
+        let b = try writeFile(dir, "b.jpg", "bbb")
+        #expect(ExifReader.folderSignature(of: [a, b]) != before)
+    }
+}
+
+@Test func folderSignatureChangesWhenFileRemoved() throws {
+    try withTempDir { dir in
+        let a = try writeFile(dir, "a.jpg", "aaa")
+        let b = try writeFile(dir, "b.jpg", "bbb")
+        let before = ExifReader.folderSignature(of: [a, b])
+        #expect(ExifReader.folderSignature(of: [a]) != before)
+    }
+}
+
+/// サイズが変わる書き換え（外部ツールでの GPS 付与など）を検知できること
+@Test func folderSignatureChangesWhenContentRewritten() throws {
+    try withTempDir { dir in
+        let a = try writeFile(dir, "a.jpg", "aaa")
+        let before = ExifReader.folderSignature(of: [a])
+        try "aaaaaaaaaa".write(to: a, atomically: true, encoding: .utf8)
+        #expect(ExifReader.folderSignature(of: [a]) != before)
+    }
+}
+
+/// 同サイズでも更新時刻が変われば別物として扱うこと
+@Test func folderSignatureChangesWhenOnlyMtimeChanges() throws {
+    try withTempDir { dir in
+        let a = try writeFile(dir, "a.jpg", "aaa")
+        let before = ExifReader.folderSignature(of: [a])
+        let newDate = Date(timeIntervalSince1970: 1_000_000)
+        try FileManager.default.setAttributes([.modificationDate: newDate], ofItemAtPath: a.path)
+        #expect(ExifReader.folderSignature(of: [a]) != before)
+    }
+}
+
+/// 属性が読めないファイル（存在しないパス）も列挙から消さずに指紋へ残すこと。
+/// 指紋全体への `contains("-1")` では、一時ディレクトリ名の UUID に "-1" が現れるだけで
+/// 通ってしまうため、フィールドを分解して値そのものを確かめる。
+@Test func folderSignatureKeepsUnreadableEntries() throws {
+    try withTempDir { dir in
+        let missing = dir.appendingPathComponent("missing.jpg")
+        let fields = ExifReader.folderSignature(of: [missing])
+            .split(separator: "|", omittingEmptySubsequences: false)
+        try #require(fields.count == 3)
+        #expect(fields[0].hasSuffix("missing.jpg"))
+        #expect(fields[1] == "-1.0")  // mtime は Double 由来
+        #expect(fields[2] == "-1")    // size は整数由来
+    }
+}

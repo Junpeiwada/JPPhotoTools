@@ -100,7 +100,18 @@ final class GeoTaggerViewModel: ObservableObject {
 
     /// TimeZoneResolver は init throws のため、初回付与時に一度だけ生成して使い回す。
     private var timeZoneResolver: TimeZoneResolver?
-    private var didAutoLoadFolder = false
+    /// 一度でも写真フォルダを読み込んだか。初回だけ GPX の自動読み込みを行うための判定に使う。
+    private var didLoadFolderOnce = false
+    /// 写真フォルダ読み込みの再入ガード。`busy` は Task の中で立つので同期の判定には使えず、
+    /// タブ表示直後に複数の発火経路が続けて呼ばれると二重走査になりうる。
+    ///
+    /// 走査中に来た要求は引数の違いを問わず捨てる。これが安全なのは、フォルダを差し替える
+    /// `chooseAndLoadPhotoFolder` の呼び出し元（サイドバーの「選択…」）が `busy` で
+    /// 無効化されていて走査中には押せないから。ボタンの無効化を外すなら、ここは破棄では
+    /// なく「進行中をキャンセルして差し替える」に変える必要がある。
+    private var isLoadingPhotoFolder = false
+    /// 直近の走査時のフォルダ指紋。一致していればタブ復帰時の自動再走査を省く。
+    private var lastScanSignature: String?
 
     // MARK: - 派生値
 
@@ -145,12 +156,20 @@ final class GeoTaggerViewModel: ObservableObject {
         self.photoFolder = URL(fileURLWithPath: folderPath)
     }
 
-    /// タブ初回表示時に呼ぶ。保存済みフォルダを自動読み込みする。
-    func onFirstAppear() {
-        guard !didAutoLoadFolder else { return }
-        didAutoLoadFolder = true
-        guard let photoFolder else { return }
-        Task { await loadPhotoFolder(photoFolder) }
+    /// タブが表示されるたびに呼ぶ。初回は保存済みフォルダを読み込み、2 回目以降
+    /// （他タブから戻ってきたとき）は写真フォルダを再走査して最新の状態に追従する。
+    ///
+    /// GPX の自動読み込みは初回のみ。タブを切り替えるたびに走らせると、ユーザーが
+    /// 「クリア」した GPX が勝手に復活してしまうため。
+    ///
+    /// 付与や GPX 読み込みの実行中は再走査しない。特に付与中の割り込みは、書き込み結果を
+    /// 反映する前の `matchResults` を作り直したうえ `busy` を落としてしまい、付与ボタンの
+    /// 再有効化（＝同一ファイルへの二重 exiftool 実行）まで招く。実行後の状態を見たい場合は
+    /// 「更新」ボタンを使う。
+    func onTabAppear() {
+        guard !busy, let photoFolder else { return }
+        let isFirstLoad = !didLoadFolderOnce
+        Task { await loadPhotoFolder(photoFolder, autoLoadGpx: isFirstLoad, skipIfUnchanged: true) }
     }
 
     private var options: MatchOptions {
@@ -300,17 +319,60 @@ final class GeoTaggerViewModel: ObservableObject {
 
     // MARK: - 写真フォルダ読み込み
 
+    /// フォルダを選び直したときは GPX の自動読み込みを行う（`autoLoadGpx` 既定値 true）。
+    /// 別フォルダへの切り替えは「別の撮影分の作業を始める」操作で、タブを行き来しただけの
+    /// 再走査とは意味が違うため、`onTabAppear` の「初回のみ」ルールとは意図的に揃えていない。
     func chooseAndLoadPhotoFolder(_ url: URL) {
         UserDefaults.standard.set(url.path, forKey: Keys.photoFolder)
         photoFolder = url
         Task { await loadPhotoFolder(url) }
     }
 
-    func loadPhotoFolder(_ folder: URL) async {
+    /// 「更新」ボタン。現在の写真フォルダをもう一度走査し、ファイルの増減・外部での
+    /// 書き換えを取り込んで再マッチする。読み込み済みの GPX はそのまま保持する。
+    ///
+    /// 指紋が同じでも必ず走査し直す。ユーザーが明示的に押した操作なので、何も起きないと
+    /// 「効いていない」と受け取られるため。
+    func refreshPhotoFolder() {
+        guard !busy, let photoFolder else { return }
+        Task { await loadPhotoFolder(photoFolder, autoLoadGpx: false) }
+    }
+
+    /// 写真フォルダを走査して EXIF を読み、マッチング結果を作り直す。
+    ///
+    /// - Parameters:
+    ///   - autoLoadGpx: GPX が 1 つも読み込まれていないとき GeoShutter から自動検出するか。
+    ///     初回読み込みのみ true にする。
+    ///   - skipIfUnchanged: 前回の走査からフォルダの中身が変わっていなければ何もしないか。
+    ///     タブ復帰時の自動再走査で使う。変化がないのに数百枚の EXIF 読み取りとマッチングを
+    ///     やり直すと、結果は同じまま選択行とスクロール位置だけが失われるため。
+    func loadPhotoFolder(_ folder: URL, autoLoadGpx: Bool = true, skipIfUnchanged: Bool = false) async {
+        guard !isLoadingPhotoFolder else { return }
+        isLoadingPhotoFolder = true
+        defer { isLoadingPhotoFolder = false }
+
+        // 列挙と指紋計算は読み込みオーバーレイを出す前に済ませる（変化なしのときに
+        // オーバーレイが一瞬だけ瞬くのを避ける）。ただしどちらもファイル数ぶんの同期 I/O
+        // なので、数千枚やネットワークボリュームでメインスレッドを止めないよう逃がす。
+        // ここで await を挟んでも、再入は isLoadingPhotoFolder が既に防いでいる。
+        let (urls, signature) = await Task.detached(priority: .userInitiated) {
+            let urls = ExifReader.listJpegs(in: folder)
+            return (urls, ExifReader.folderSignature(of: urls))
+        }.value
+        if skipIfUnchanged, signature == lastScanSignature { return }
+
+        lastScanSignature = signature
         busy = true
         defer { busy = false }
 
-        let urls = ExifReader.listJpegs(in: folder)
+        // 付与サマリは今回の走査より前の結果を指しているので消す。残すと、再マッチで
+        // 「スキップ」に変わった行と「完了：成功 N 件」が同時に出て矛盾する。
+        //
+        // exiftool は mtime を書き換えるため付与後は必ず指紋が変わる。つまりタブを離れて
+        // 戻るだけで再走査が走り、サマリが消えて全行が「スキップ」表示になる。付与直後の
+        // 結果を残さないのは意図した割り切り（「全件フル再走査」方針の帰結）。
+        applySummary = nil
+
         guard !urls.isEmpty else {
             photoItems = []
             matchResults = []
@@ -329,8 +391,13 @@ final class GeoTaggerViewModel: ObservableObject {
         photoItems = items
         resetMatchResultsToPending()
 
+        // 走査結果が空のままでは「初回」を消費しない。既定フォルダが存在しない環境で
+        // 空走査が 1 回走っただけで初回扱いを使い切ると、後から写真を入れてタブに戻っても
+        // GeoShutter の自動読み込みが二度と走らなくなる。
+        didLoadFolderOnce = true
+
         if loadedGpxFiles.isEmpty {
-            autoLoadGeoShutter()
+            if autoLoadGpx { autoLoadGeoShutter() }
         } else if mergedGpx != nil {
             runPreview()
         }
@@ -355,16 +422,29 @@ final class GeoTaggerViewModel: ObservableObject {
 
     // MARK: - 付与
 
+    /// 付与の開始。`busy` はここで**同期に**立てる。`Task { await runApply() }` の中で
+    /// 立てると、ボタン押下から Task が走り出すまでの隙間で `busy == false` のままになり、
+    /// `onTabAppear` の `guard !busy` をすり抜けて再走査が割り込みうる。
+    func startApply() {
+        guard !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            await runApply()
+        }
+    }
+
     /// GPS/日時タグの書き込み。`GpsWriter.write` は exiftool サブプロセスを起動して
     /// `waitUntilExit()` するため同期ブロッキング呼び出しであり、GPX パースと同じ理由で
     /// `@MainActor` 上で直接呼ぶとメインスレッドが写真枚数 × exiftool 起動コストぶん
     /// フリーズする（実測で確認済み）。`DispatchQueue.global(qos: .utility)` へ逃がし、
     /// コア数を上限に並列実行する（書き込み先はファイルごとに異なるため競合しない）。
-    func runApply() async {
+    ///
+    /// `busy` の管理は呼び出し元の `startApply()` が持つ。
+    private func runApply() async {
         let targets = matchResults.enumerated().filter { $0.element.status == .ok }
         guard !targets.isEmpty else { return }
 
-        busy = true
         applySummary = nil
         var success = 0
         var failed = 0
@@ -439,7 +519,6 @@ final class GeoTaggerViewModel: ObservableObject {
 
         applySummary = "完了：成功 \(success) 件 / 失敗 \(failed) 件"
         applyProgress = nil
-        busy = false
     }
 
     private nonisolated static func writeGpsOffCooperativePool(_ request: GpsWriteRequest) async -> Bool {
