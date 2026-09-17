@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import GainForgeApp
 
 /// 統合アプリのエントリポイント。
@@ -12,6 +13,8 @@ import GainForgeApp
 /// 双方へ同一インスタンスを environmentObject 注入して共有する。
 @main
 struct JPPhotoToolsApp: App {
+    // 最後のウィンドウを閉じたらアプリを終了させるための AppDelegate。
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     // GainForge の比較ビューワの共有状態。タブとビューワ Window で同一インスタンスを共有する。
     @StateObject private var gainForgeViewer = ViewerModel()
     // アプリ内自動更新（Sparkle）。生成時に自動チェックを開始し、About とメニューから共有する。
@@ -52,6 +55,17 @@ struct JPPhotoToolsApp: App {
         .windowResizability(.contentMinSize)
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
+    }
+}
+
+/// アプリ全体の終了ポリシーを担う AppDelegate。
+///
+/// macOS の既定では最後のウィンドウを閉じてもアプリは Dock に残り続けるが、本アプリは
+/// 単一ウィンドウで完結する道具なのでウィンドウを閉じたら終了させる。About や比較ビューワが
+/// 開いている間は「最後のウィンドウ」ではないため終了しない。
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
     }
 }
 
