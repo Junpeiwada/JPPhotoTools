@@ -27,7 +27,7 @@
 	<key>SUEnableAutomaticChecks</key>
 	<true/>
 	<key>SUFeedURL</key>
-	<string>https://junpeiwada.github.io/JPPhotoTools/appcast.xml</string>
+	<string>https://junpeiwada.com/JPPhotoTools/appcast.xml</string>
 	<key>SUPublicEDKey</key>
 	<string>WiyUPbS5LnynuM2+J8Z/n+nRIhbjDpwtD/rbmcWeGVg=</string>
 	<key>SUScheduledCheckInterval</key>

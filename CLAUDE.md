@@ -49,7 +49,7 @@ GainForge と JpegResizer は両方とも `AppViewModel` / `FileItem` などの*
 
 ## Sparkle 自動更新
 
-[App/Sources/Updater.swift](App/Sources/Updater.swift) の `UpdaterController` が Sparkle をラップ（アプリ全体で 1 つ、`@StateObject`）。更新フィード（appcast）と署名検証鍵は Info.plist の `SUFeedURL` / `SUPublicEDKey` から読む。これらは `project.yml` の `info.properties` で定義し、XcodeGen が実 Info.plist を生成する（Sparkle の任意キーは `INFOPLIST_KEY_*` では注入できないため）。appcast は GitHub Pages（`https://junpeiwada.github.io/JPPhotoTools/appcast.xml`）でホストし、[.github/workflows/release.yml](.github/workflows/release.yml) がタグ push で署名・公証・appcast 生成・Pages 公開まで自動化する。リリースは **タグ push** で発火する（`git tag v1.2.0 && git push origin v1.2.0`）。バージョン更新→コミット→タグ push を 1 コマンドで行うヘルパ [Tools/release.sh](Tools/release.sh) も同梱（`Tools/release.sh 1.2.0`、または VSCode の NPM SCRIPTS / `npm run release -- 1.2.0`。ルート [package.json](package.json) は本アプリのビルドには無関係で、この開発補助スクリプトのためだけに置いている）。手順詳細は [Docs/リリース手順.md](Docs/リリース手順.md)。
+[App/Sources/Updater.swift](App/Sources/Updater.swift) の `UpdaterController` が Sparkle をラップ（アプリ全体で 1 つ、`@StateObject`）。更新フィード（appcast）と署名検証鍵は Info.plist の `SUFeedURL` / `SUPublicEDKey` から読む。これらは `project.yml` の `info.properties` で定義し、XcodeGen が実 Info.plist を生成する（Sparkle の任意キーは `INFOPLIST_KEY_*` では注入できないため）。appcast は GitHub Pages（`https://junpeiwada.com/JPPhotoTools/appcast.xml`）でホストし、[.github/workflows/release.yml](.github/workflows/release.yml) がタグ push で署名・公証・appcast 生成・Pages 公開まで自動化する。リリースは **タグ push** で発火する（`git tag v1.2.0 && git push origin v1.2.0`）。バージョン更新→コミット→タグ push を 1 コマンドで行うヘルパ [Tools/release.sh](Tools/release.sh) も同梱（`Tools/release.sh 1.2.0`、または VSCode の NPM SCRIPTS / `npm run release -- 1.2.0`。ルート [package.json](package.json) は本アプリのビルドには無関係で、この開発補助スクリプトのためだけに置いている）。手順詳細は [Docs/リリース手順.md](Docs/リリース手順.md)。
 
 ## コマンド
 

@@ -60,7 +60,7 @@ targets:
         LSMinimumSystemVersion: "$(MACOSX_DEPLOYMENT_TARGET)"
         NSHumanReadableCopyright: ""
         # Sparkle: 更新フィード（GitHub Pages でホストする appcast）
-        SUFeedURL: "https://junpeiwada.github.io/JPPhotoTools/appcast.xml"
+        SUFeedURL: "https://junpeiwada.com/JPPhotoTools/appcast.xml"
         # Sparkle: appcast 署名検証用の EdDSA 公開鍵。
         # `generate_keys` で生成した公開鍵に置き換える（公開鍵なのでリポジトリに含めてよい）。
         # 対応する秘密鍵はキーチェーンに保存され、CI 署名用に Secret SPARKLE_PRIVATE_KEY へ登録する。
