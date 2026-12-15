@@ -318,15 +318,62 @@ private struct PhotoMapRepresentable: NSViewRepresentable {
     }
 }
 
-// MARK: - 地図ビュー（サイズ確定の検知用）
+// MARK: - 地図ビュー（サイズ確定の検知・スクロールでの拡大縮小）
 
-/// レイアウト確定を通知する MKMapView。サイズ 0 の間に出した setRegion の保留解除に使う。
+/// レイアウト確定の通知（サイズ 0 の間に出した setRegion の保留解除用）と、スクロールでの拡大縮小を足した MKMapView。
 private final class PinMapView: MKMapView {
     var onLayout: (() -> Void)?
 
     override func layout() {
         super.layout()
         onLayout?()
+    }
+
+    /// スクロールで、カーソルの下の地点を固定したまま拡大縮小する（元アプリの Leaflet と同じ操作）。
+    /// MKMapView の既定では 2 本指スクロールが移動になる。移動はドラッグでできるので置き換える。
+    override func scrollWheel(with event: NSEvent) {
+        // トラックパッドは細かい量が連続で届き、ホイールは 1 目盛りごとに粗く届くため感度を分ける。
+        // 高速に回したときに一気に飛ばないよう、1 回の変化量は抑える。
+        let sensitivity = event.hasPreciseScrollingDeltas ? 0.008 : 0.15
+        let amount = min(max(event.scrollingDeltaY * sensitivity, -0.5), 0.5)
+        guard amount != 0 else { return }
+        zoom(by: exp(-amount), around: convert(event.locationInWindow, from: nil))
+    }
+
+    /// 表示距離を factor 倍にする（1 未満で拡大）。方位を保つため visibleMapRect ではなくカメラを動かす。
+    private func zoom(by factor: Double, around point: CGPoint) {
+        let anchor = convert(point, toCoordinateFrom: self)
+        guard CLLocationCoordinate2DIsValid(anchor),
+              let camera = camera.copy() as? MKMapCamera else { return }
+
+        let oldCenter = camera.centerCoordinate
+        let oldDistance = camera.centerCoordinateDistance
+        let a = MKMapPoint(anchor)
+        let c = MKMapPoint(oldCenter)
+
+        // 地図は東西につながっているので、カーソルまでの差は近い側で取る
+        let world = MKMapSize.world.width
+        var dx = c.x - a.x
+        if dx > world / 2 { dx -= world } else if dx < -world / 2 { dx += world }
+        var x = (a.x + dx * factor).truncatingRemainder(dividingBy: world)
+        if x < 0 { x += world }
+        let y = min(max(a.y + (c.y - a.y) * factor, 0), MKMapSize.world.height)
+        let newCenter = MKMapPoint(x: x, y: y).coordinate
+        guard CLLocationCoordinate2DIsValid(newCenter) else { return }
+
+        // カメラの距離はメートル。緯度が変わると地図上の縮尺も変わるため補正する
+        // （しないと縮小時にカーソルの下の地点がずれていく）
+        let scale = MKMetersPerMapPointAtLatitude(newCenter.latitude) / MKMetersPerMapPointAtLatitude(oldCenter.latitude)
+        camera.centerCoordinate = newCenter
+        camera.centerCoordinateDistance = oldDistance * factor * scale
+        setCamera(camera, animated: false)
+
+        // 拡大・縮小の限界では距離が変わらない。中心だけが動き続けないよう元に戻す
+        if abs(self.camera.centerCoordinateDistance / oldDistance - 1) < 1e-6 {
+            camera.centerCoordinate = oldCenter
+            camera.centerCoordinateDistance = oldDistance
+            setCamera(camera, animated: false)
+        }
     }
 }
 
