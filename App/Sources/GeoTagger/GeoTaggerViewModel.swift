@@ -52,6 +52,15 @@ final class GeoTaggerViewModel: ObservableObject {
     @Published private(set) var gpxLoadProgress: (done: Int, total: Int)?
     @Published private(set) var applyProgress: (done: Int, total: Int, success: Int, failed: Int)?
     @Published private(set) var applySummary: String?
+    /// 直近の付与で失敗した写真（ファイル名と理由）。applySummary と同じタイミングで消す。
+    @Published private(set) var applyFailures: [ApplyFailure] = []
+
+    /// 付与に失敗した写真 1 件ぶん。理由は書き込み側が返した日本語をそのまま持つ。
+    struct ApplyFailure: Identifiable, Equatable, Sendable {
+        let id: URL
+        let fileName: String
+        let reason: String
+    }
 
     // MARK: - 設定（UI から双方向バインドできるよう didSet で永続化 + 再マッチ）
 
@@ -109,7 +118,10 @@ final class GeoTaggerViewModel: ObservableObject {
     /// `chooseAndLoadPhotoFolder` の呼び出し元（サイドバーの「選択…」）が `busy` で
     /// 無効化されていて走査中には押せないから。ボタンの無効化を外すなら、ここは破棄では
     /// なく「進行中をキャンセルして差し替える」に変える必要がある。
-    private var isLoadingPhotoFolder = false
+    @Published private(set) var isLoadingPhotoFolder = false
+    /// 付与の実行中。付与中に届いたマッチング結果で「書込済」が「ok」に戻らないよう、
+    /// `busy`（GPX 読み込みや走査でも立つ）とは別に持つ。
+    private var isApplying = false
     /// 直近の走査時のフォルダ指紋。一致していればタブ復帰時の自動再走査を省く。
     private var lastScanSignature: String?
 
@@ -132,7 +144,7 @@ final class GeoTaggerViewModel: ObservableObject {
     }
 
     var canApply: Bool {
-        !busy && matchResults.contains { $0.status == .ok }
+        !busy && !isLoadingPhotoFolder && matchResults.contains { $0.status == .ok }
     }
 
     var gpxSummaryText: String? {
@@ -371,7 +383,9 @@ final class GeoTaggerViewModel: ObservableObject {
         // exiftool は mtime を書き換えるため付与後は必ず指紋が変わる。つまりタブを離れて
         // 戻るだけで再走査が走り、サマリが消えて全行が「スキップ」表示になる。付与直後の
         // 結果を残さないのは意図した割り切り（「全件フル再走査」方針の帰結）。
+        // applyFailures も applySummary と同じ理由（古い付与結果を指す）で同時に消す。
         applySummary = nil
+        applyFailures = []
 
         guard !urls.isEmpty else {
             photoItems = []
@@ -417,6 +431,8 @@ final class GeoTaggerViewModel: ObservableObject {
         let results = await Task.detached(priority: .userInitiated) {
             Matcher.matchAll(gpxPoints: gpx.points, photos: photos, options: opts)
         }.value
+        // 付与中に代入すると、反映済みの「書込済」が「ok」に戻りうるので捨てる。
+        guard !isApplying else { return }
         matchResults = results
     }
 
@@ -426,30 +442,29 @@ final class GeoTaggerViewModel: ObservableObject {
     /// 立てると、ボタン押下から Task が走り出すまでの隙間で `busy == false` のままになり、
     /// `onTabAppear` の `guard !busy` をすり抜けて再走査が割り込みうる。
     func startApply() {
-        guard !busy else { return }
+        guard !busy, !isLoadingPhotoFolder else { return }
         busy = true
+        isApplying = true
         Task {
-            defer { busy = false }
+            defer {
+                isApplying = false
+                busy = false
+            }
             await runApply()
         }
     }
 
-    /// GPS/日時タグの書き込み。`GpsWriter.write` は exiftool サブプロセスを起動して
-    /// `waitUntilExit()` するため同期ブロッキング呼び出しであり、GPX パースと同じ理由で
-    /// `@MainActor` 上で直接呼ぶとメインスレッドが写真枚数 × exiftool 起動コストぶん
-    /// フリーズする（実測で確認済み）。`DispatchQueue.global(qos: .utility)` へ逃がし、
-    /// コア数を上限に並列実行する（書き込み先はファイルごとに異なるため競合しない）。
+    /// GPS/日時タグの書き込み。exiftool の起動・並列化・書き込み後の検証は
+    /// `GpsBatchWriter`（GeoTaggerCore）が担い、非同期に結果を 1 枚ずつ通知してくる。
+    /// 呼び出しはメインスレッドを塞がない。
     ///
     /// `busy` の管理は呼び出し元の `startApply()` が持つ。
     private func runApply() async {
-        let targets = matchResults.enumerated().filter { $0.element.status == .ok }
+        let targets = matchResults.filter { $0.status == .ok }
         guard !targets.isEmpty else { return }
 
         applySummary = nil
-        var success = 0
-        var failed = 0
-        let total = targets.count
-        applyProgress = (0, total, 0, 0)
+        applyFailures = []
 
         let resolver: TimeZoneResolver?
         if timeZoneResolver == nil {
@@ -459,8 +474,8 @@ final class GeoTaggerViewModel: ObservableObject {
             resolver = timeZoneResolver
         }
 
-        var items: [(index: Int, request: GpsWriteRequest)] = []
-        for (index, result) in targets {
+        var items: [GpsWriteRequest] = []
+        for result in targets {
             guard let match = result.match, let utcTime = result.utcTime else { continue }
 
             let localRewrite: LocalTimeRewrite?
@@ -477,62 +492,113 @@ final class GeoTaggerViewModel: ObservableObject {
                 ele: match.point.ele,
                 localRewrite: localRewrite
             )
-            items.append((index, request))
+            items.append(request)
         }
 
-        // matchResults への書き込みを1件ごとに @Published へ反映すると、並列化により
+        // match / utcTime が無く書き込み対象から外れた行があっても、成功 + 失敗 = total になるよう
+        // 総数は実際に書き込む件数で数える。
+        guard !items.isEmpty else { return }
+        let total = items.count
+        applyProgress = (0, total, 0, 0)
+
+        // matchResults への書き込みを 1 件ごとに @Published へ反映すると、並列化により
         // 同一フレーム内で複数回発火して SwiftUI から
         // "onChange(of: Array<MatchResult>) action tried to update multiple times per frame"
-        // という警告が出る（実測で確認済み）。ローカルコピーへ溜めてから間引いて反映する。
-        let maxConcurrent = max(1, ProcessInfo.processInfo.activeProcessorCount)
-        var localResults = matchResults
-        let flushBatchSize = 20
-        await withTaskGroup(of: (Int, Bool).self) { group in
-            var iterator = items.makeIterator()
-            func addNext() {
-                guard let item = iterator.next() else { return }
-                group.addTask { (item.index, await Self.writeGpsOffCooperativePool(item.request)) }
-            }
-            for _ in 0..<maxConcurrent { addNext() }
-
-            var sinceFlush = 0
-            while let (index, ok) = await group.next() {
-                if ok {
-                    localResults[index].status = .done
-                    localResults[index].statusLabel = "✓ 書込済"
-                    success += 1
-                } else {
-                    localResults[index].status = .error
-                    localResults[index].statusLabel = "⚠ 書込失敗"
-                    failed += 1
-                }
-                applyProgress = (success + failed, total, success, failed)
-                sinceFlush += 1
-                if sinceFlush >= flushBatchSize {
-                    matchResults = localResults
-                    sinceFlush = 0
-                }
-                addNext()
+        // という警告が出る（実測で確認済み）。結果はバッファへ溜め、約 0.2 秒ごとにまとめて反映する。
+        // onResult は任意のスレッドから呼ばれるため、バッファはロックで守る。
+        let buffer = ApplyResultBuffer()
+                let flusher = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(200))
+                if Task.isCancelled { break }
+                self?.flushApplyResults(buffer, items: items, total: total)
             }
         }
-        matchResults = localResults
 
-        applySummary = "完了：成功 \(success) 件 / 失敗 \(failed) 件"
+        await GpsBatchWriter().write(items) { requestIndex, outcome in
+            buffer.append(requestIndex, outcome)
+        }
+
+        // 定期反映を止め、その完了を待ってから最後の反映をする。待たないと、止める直前に
+        // 走り出した古い反映が完了後の状態を上書きしうる（MainActor 上で直列に実行される）。
+        flusher.cancel()
+        await flusher.value
+        flushApplyResults(buffer, items: items, total: total)
+
+        applySummary = "完了：成功 \(buffer.successCount) 件 / 失敗 \(buffer.failedCount) 件"
         applyProgress = nil
     }
 
-    private nonisolated static func writeGpsOffCooperativePool(_ request: GpsWriteRequest) async -> Bool {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                do {
-                    try GpsWriter.write(request)
-                    continuation.resume(returning: true)
-                } catch {
-                    continuation.resume(returning: false)
+    /// バッファに溜まった結果を matchResults・失敗一覧・進捗へ 1 回でまとめて反映する。
+    private func flushApplyResults(
+        _ buffer: ApplyResultBuffer,
+        items: [GpsWriteRequest],
+        total: Int
+    ) {
+        let (drained, success, failed) = buffer.drain()
+        guard !drained.isEmpty else { return }
+
+        // 付与中に一覧が差し替わっても別の写真へ結果が付かないよう、行は URL で引く。
+        // 見つからない行は表の更新だけ飛ばす（失敗一覧と件数には入れる）。
+        var local = matchResults
+        var rowByURL: [URL: Int] = [:]
+        for (i, r) in local.enumerated() where rowByURL[r.photo.url] == nil {
+            rowByURL[r.photo.url] = i
+        }
+        var newFailures: [ApplyFailure] = []
+        for (requestIndex, outcome) in drained {
+            let url = items[requestIndex].url
+            let row = rowByURL[url]
+            switch outcome {
+            case .success:
+                if let row {
+                    local[row].status = .done
+                    local[row].statusLabel = "✓ 書込済"
                 }
+            case .failure(let reason):
+                if let row {
+                    local[row].status = .error
+                    local[row].statusLabel = "⚠ 書込失敗"
+                }
+                newFailures.append(ApplyFailure(
+                    id: url,
+                    fileName: url.lastPathComponent,
+                    reason: reason
+                ))
             }
         }
+        matchResults = local
+        if !newFailures.isEmpty { applyFailures += newFailures }
+        applyProgress = (success + failed, total, success, failed)
     }
+}
+
+/// `GpsBatchWriter` の onResult（任意スレッド）から MainActor の定期反映へ結果を渡すバッファ。
+/// 成功・失敗の累計は反映済みかどうかに関係なく全件の合計を持つ。
+private final class ApplyResultBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending: [(Int, GpsWriteOutcome)] = []
+    private var success = 0
+    private var failed = 0
+
+    func append(_ index: Int, _ outcome: GpsWriteOutcome) {
+        lock.lock()
+        defer { lock.unlock() }
+        pending.append((index, outcome))
+        if outcome == .success { success += 1 } else { failed += 1 }
+    }
+
+    /// 未反映の結果を取り出す。累計も同じ時点の値を返す（進捗と反映済み行を食い違わせない）。
+    func drain() -> (results: [(Int, GpsWriteOutcome)], success: Int, failed: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        let taken = pending
+        pending = []
+        return (taken, success, failed)
+    }
+
+    var successCount: Int { lock.lock(); defer { lock.unlock() }; return success }
+    var failedCount: Int { lock.lock(); defer { lock.unlock() }; return failed }
 }
 
 // MARK: - 表示フォーマット共通ヘルパー
@@ -540,6 +606,16 @@ final class GeoTaggerViewModel: ObservableObject {
 /// テーブル・プレビューパネル双方で使う日時表示・状態色などの整形ロジック。
 /// 元 app.ts の `gpxTimeToLocal` / `statusClass` 相当。
 enum GeoTaggerFormat {
+    /// 表の全行で呼ばれるため、DateFormatter（生成が重い）は 1 つを使い回す。
+    /// 設定後は変更しないので、メインスレッド以外から読んでも問題ない。
+    private static let utcMinuteFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = "yyyy-MM-dd HH:mm"
+        return f
+    }()
+
     /// EXIF 原文 "2026:04:13 04:52:50" を "2026-04-13 04:52" + オフセットに整形。
     static func datetimeRaw(_ raw: String, offsetStr: String?) -> String {
         guard !raw.isEmpty else { return "—" }
@@ -558,11 +634,7 @@ enum GeoTaggerFormat {
     /// GPX マッチ時刻（UTC）を写真の offsetStr による現地表示へ変換。offsetStr が無ければ UTC 表記。
     static func gpxTimeToLocal(_ gpxTime: Date?, offsetStr: String?) -> String {
         guard let gpxTime else { return "—" }
-        let utcFormatter = DateFormatter()
-        utcFormatter.locale = Locale(identifier: "en_US_POSIX")
-        utcFormatter.timeZone = TimeZone(identifier: "UTC")
-        utcFormatter.dateFormat = "yyyy-MM-dd HH:mm"
-
+        let utcFormatter = utcMinuteFormatter
         guard let offsetStr, let seconds = offsetSeconds(from: offsetStr) else {
             return utcFormatter.string(from: gpxTime) + " UTC"
         }
@@ -572,18 +644,16 @@ enum GeoTaggerFormat {
 
     /// "+09:00" / "-08:00" → 秒数
     private static func offsetSeconds(from offsetStr: String) -> Int? {
-        let pattern = #"^([+-])(\d{2}):(\d{2})$"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
-        let range = NSRange(offsetStr.startIndex..., in: offsetStr)
-        guard let match = regex.firstMatch(in: offsetStr, range: range) else { return nil }
-        func group(_ idx: Int) -> String {
-            let r = match.range(at: idx)
-            return (offsetStr as NSString).substring(with: r)
+        // 正規表現（毎回コンパイルされる）を使わず、"+HH:MM" の 6 バイトを直接読む。
+        // ASCII の数字以外・桁数違い・符号なしは従来どおり nil。
+        let b = Array(offsetStr.utf8)
+        guard b.count == 6, b[0] == 0x2B || b[0] == 0x2D, b[3] == 0x3A else { return nil }
+        func digit(_ i: Int) -> Int? {
+            (0x30...0x39).contains(b[i]) ? Int(b[i]) - 0x30 : nil
         }
-        let sign = group(1) == "+" ? 1 : -1
-        let hh = Int(group(2)) ?? 0
-        let mm = Int(group(3)) ?? 0
-        return sign * (hh * 60 + mm) * 60
+        guard let h1 = digit(1), let h2 = digit(2), let m1 = digit(4), let m2 = digit(5) else { return nil }
+        let sign = b[0] == 0x2B ? 1 : -1
+        return sign * ((h1 * 10 + h2) * 60 + (m1 * 10 + m2)) * 60
     }
 
     static func coord(lat: Double, lon: Double, digits: Int = 4) -> String {

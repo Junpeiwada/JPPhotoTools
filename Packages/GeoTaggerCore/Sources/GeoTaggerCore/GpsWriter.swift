@@ -23,24 +23,30 @@ public enum GpsWriter {
         return nil
     }
 
+    /// 書き込むタグの引数（`-overwrite_original` とパスは含まない）。単発の `write` と
+    /// `GpsBatchWriter` で共用する。
+    ///
     /// 書き込むタグ（元 GeoTagger と同一）:
     /// - GPSLatitude + GPSLatitudeRef(N/S) / GPSLongitude + GPSLongitudeRef(E/W)
     /// - ele がある場合のみ GPSAltitude + GPSAltitudeRef(0/1)
     /// - localRewrite がある場合のみ DateTimeOriginal / OffsetTimeOriginal /
     ///   OffsetTime / OffsetTimeDigitized
-    public static func write(_ request: GpsWriteRequest) throws {
-        guard let exiftoolPath = detectExiftool() else {
-            throw GpsWriteError.exiftoolNotFound
-        }
-
+    ///
+    /// GPSAltitudeRef は `#` を付けて数値のまま書く。`-GPSAltitudeRef=1` だと exiftool が表示用の
+    /// 文字列として解釈し、海面下（1）を指定しても「海抜（0）」で書かれてしまう（exiftool 13.33 で確認。
+    /// 負の高度が正の高度として保存される不具合になる）。
+    ///
+    /// 数値は固定小数で整形する。`Double` の既定の文字列化は微小な値で `1e-05` のような
+    /// 指数表記になり、exiftool が正しく解釈できない恐れがあるため。
+    static func tagArguments(for request: GpsWriteRequest) -> [String] {
         var args: [String] = [
-            "-GPSLatitude=\(abs(request.lat))",
+            "-GPSLatitude=\(fixed(abs(request.lat), 9))",
             "-GPSLatitudeRef=\(request.lat >= 0 ? "N" : "S")",
-            "-GPSLongitude=\(abs(request.lon))",
+            "-GPSLongitude=\(fixed(abs(request.lon), 9))",
             "-GPSLongitudeRef=\(request.lon >= 0 ? "E" : "W")",
         ]
         if let ele = request.ele {
-            args += ["-GPSAltitude=\(abs(ele))", "-GPSAltitudeRef=\(ele >= 0 ? "0" : "1")"]
+            args += ["-GPSAltitude=\(fixed(abs(ele), 4))", "-GPSAltitudeRef#=\(ele >= 0 ? "0" : "1")"]
         }
         if let rewrite = request.localRewrite {
             args += [
@@ -50,26 +56,70 @@ public enum GpsWriter {
                 "-OffsetTimeDigitized=\(rewrite.offsetStr)",
             ]
         }
-        args += ["-overwrite_original", request.url.path]
+        return args
+    }
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: exiftoolPath)
-        process.arguments = args
-        let stderrPipe = Pipe()
-        process.standardOutput = Pipe()
-        process.standardError = stderrPipe
-
-        do {
-            try process.run()
-        } catch {
-            throw GpsWriteError.writeFailed(request.url, error.localizedDescription)
+    /// 書き込む座標が妥当かを調べる。妥当なら nil、不正なら画面に出せる日本語の理由。
+    /// NaN・無限大・範囲外は exiftool が Ref だけ書き換えて成功を返すことがあり、読み直し検証も
+    /// 素通りしうるため、起動の前に弾く。単発の `write` と `GpsBatchWriter` で共用する。
+    static func coordinateError(for request: GpsWriteRequest) -> String? {
+        guard request.lat.isFinite, (-90.0...90.0).contains(request.lat) else {
+            return "緯度（\(request.lat)）が不正なため、書き込みませんでした"
         }
-        process.waitUntilExit()
+        guard request.lon.isFinite, (-180.0...180.0).contains(request.lon) else {
+            return "経度（\(request.lon)）が不正なため、書き込みませんでした"
+        }
+        if let ele = request.ele, !ele.isFinite {
+            return "高度（\(ele)）が不正なため、書き込みませんでした"
+        }
+        return nil
+    }
 
-        guard process.terminationStatus == 0 else {
-            let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-            let message = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            throw GpsWriteError.writeFailed(request.url, (message?.isEmpty == false ? message! : "exit code \(process.terminationStatus)"))
+    private static func fixed(_ value: Double, _ digits: Int) -> String {
+        String(format: "%.\(digits)f", value)
+    }
+
+    /// 単発の書き込み。挙動は従来どおり（成功なら戻り、失敗なら throw）。
+    /// 標準出力・標準エラーは実行中に並行して読むため、出力が詰まって固まることはない。
+    /// 60 秒間まったく出力が無ければ停止とみなして止め、`writeFailed` を投げる。
+    public static func write(_ request: GpsWriteRequest) throws {
+        try write(request, exiftoolPath: detectExiftool(), stallTimeout: 60)
+    }
+
+    static func write(_ request: GpsWriteRequest, exiftoolPath: String?, stallTimeout: TimeInterval) throws {
+        guard let exiftoolPath else {
+            throw GpsWriteError.exiftoolNotFound
+        }
+
+        // 不正な座標では exiftool を起動しない
+        if let reason = coordinateError(for: request) {
+            throw GpsWriteError.writeFailed(request.url, reason)
+        }
+
+        let args = tagArguments(for: request) + ["-overwrite_original", request.url.path]
+        let errLines = LockedLines()
+        let result = ExiftoolRunner.run(
+            executable: exiftoolPath,
+            arguments: args,
+            stdin: nil,
+            stallTimeout: stallTimeout,
+            onStdoutLine: { _ in },
+            onStderrLine: { errLines.append($0) }
+        )
+
+        if let launchError = result.launchError {
+            throw GpsWriteError.writeFailed(request.url, launchError)
+        }
+        if result.stalled {
+            throw GpsWriteError.writeFailed(request.url, "exiftool が \(Int(stallTimeout)) 秒間応答しなかったため中断しました")
+        }
+        // 親が終了しても孫プロセスがパイプを握ったままなら、まだ書き込み中かもしれない。成功にしない
+        if result.childMayRemain {
+            throw GpsWriteError.writeFailed(request.url, "exiftool の子プロセスが終了していない可能性があり、書き込みが完了したか確認できません")
+        }
+        guard result.terminationStatus == 0 else {
+            let message = errLines.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+            throw GpsWriteError.writeFailed(request.url, message.isEmpty ? "exit code \(result.terminationStatus)" : message)
         }
     }
 }

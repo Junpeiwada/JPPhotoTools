@@ -29,6 +29,15 @@ Swift へ移植し、JPPhotoTools の 4 番目のタブとして統合する。�
      仕様通り「— スキップ」判定になっていた。これは意図した挙動（§5.3）だが気づきにくいため、
      GpxSidebarView にスキップ件数と上書きトグルへの誘導メッセージを追加した（既定値自体は
      元アプリ踏襲のため変更していない）。
+- 2026-12-15: 高速化（[実装計画-ジオタグ高速化.md](実装計画-ジオタグ高速化.md)）の実装に合わせて
+  §3.1 / §3.2 / §4 / §5 / §7 を更新した。
+  1. **書き込み**: 1 枚ごとの exiftool 起動をやめ、`GpsBatchWriter` が複数枚をまとめて起動する
+     方式にした。書き込み後は `GpsVerifier` が ImageIO で読み直して照合する。
+     実測（Lightroom 書き出しの HDR JPEG のコピー 280 枚、exiftool 13.33）は §3.1 に記載。
+  2. **高度の符号**: exiftool 13.33 では `-GPSAltitudeRef=1` だと海面下の高度が海抜として
+     保存されたため、数値指定の `-GPSAltitudeRef#=` に変えた。
+  3. **地図**: SwiftUI `Map` ではなく `MKMapView` を直接使う実装になっていたため、§3.2 を実態に
+     合わせた。軌跡の間引きと表示範囲の計算は Core の `TrackGeometry` に置いた。
 
 ## 目次
 
@@ -57,7 +66,7 @@ Swift へ移植し、JPPhotoTools の 4 番目のタブとして統合する。�
 | 統合形態 | **1 タブに全機能を収める**（元アプリの1ウィンドウ構成をタブ内の分割ペインで再現。別ウィンドウは必須ではないため設けない） |
 | タブ位置 | **末尾（4 番目）**。既存 3 タブ（整理 / HDR 変換 / リサイズ）の並びは変えない |
 | EXIF 読み書き | **ImageIO ネイティブ**（exiftool 依存を持ち込まない） |
-| 地図 | **MapKit**（SwiftUI `Map`。標準 / 衛星切替は `mapStyle` で実現） |
+| 地図 | **MapKit**（当初は SwiftUI `Map` を想定したが、写真が多いと重いため `MKMapView` を直接使う。§3.2） |
 | 座標→タイムゾーン | **オフライン Swift パッケージ**（第一候補: SwiftTimeZoneLookup） |
 | 機能スコープ | 元 GeoTagger の機能をそのまま移行（DateTimeOriginal / Offset 書き換えを含む）。Electron 固有機能（DevTools・CSP 等）のみ除外 |
 
@@ -114,28 +123,54 @@ HDR 撮影による MPF 形式 Gain Map（JPEG 内の補助画像）が壊れる
   （`/opt/homebrew/bin/exiftool` → `/usr/local/bin/exiftool` → `/usr/bin/exiftool`）を
   順に探す（元 `main.ts` の `EXIFTOOL_PATH` 解決と同じ方式。パッケージ済みアプリは
   シェルの PATH を継承しないため）
-- `Process` で 1 ファイルにつき 1 回 exiftool を起動し、`-overwrite_original` で
-  無劣化上書き（バックアップファイルは作らない）
+- `-overwrite_original` で無劣化上書き（バックアップファイルは作らない）。当初は `Process` で
+  1 ファイルにつき 1 回 exiftool を起動していたが、現在は下記の一括書き込みで行う
 - 書き込むタグ（元実装と同一）:
   - `GPSLatitude` + `GPSLatitudeRef`(N/S)、`GPSLongitude` + `GPSLongitudeRef`(E/W)
   - 高度がある場合のみ `GPSAltitude` + `GPSAltitudeRef`(0/1)
   - `utcTime` と `datetimeRaw` が揃う場合のみ `DateTimeOriginal` / `OffsetTimeOriginal` /
     `OffsetTime` / `OffsetTimeDigitized`
 
+**一括書き込みと検証（2026-12-15）**: 起動のたびに exiftool の立ち上げ時間がかかるため、
+`GpsBatchWriter` が複数枚（既定 25 枚）を 1 回の起動で処理し、4 並列まで同時に走らせる。
+
+- 引数は `-@ -` で標準入力へ 1 行 1 引数で渡し、`-execute` で 1 枚ずつ区切る。1 枚ごとの成否は
+  `-echo4` で標準エラーへ出す番号付きの行から取る（`-stay_open` はアプリの異常終了で
+  exiftool が残るため使わない）
+- exiftool が成功を返した写真も、`GpsVerifier` が ImageIO で読み直して緯度経度・高度・
+  日時・オフセットを照合し、一致したものだけを成功にする
+- 異常終了・停止で結果が出なかった写真だけ、1 枚ずつ 1 回だけ再試行する。exiftool が返した
+  通常のエラー（壊れた JPEG など）は再試行しない。結果は写真ごとに画面へ出せる理由つきで返す
+- 書くタグの引数は `GpsWriter.tagArguments` に集約し、単発の `GpsWriter.write` と共用する
+- 高度の参照（`GPSAltitudeRef`）は数値指定の `-GPSAltitudeRef#=` で書く。`-GPSAltitudeRef=1`
+  だと exiftool 13.33 では海面下の高度が海抜として保存された
+
+実測（2026-12-15、Lightroom 書き出しの HDR JPEG のコピー 280 枚、exiftool 13.33）:
+
+| 方式 | 所要時間 |
+|------|---------|
+| 従来方式（1 枚ごとに起動、14 並列、低い優先度で再現） | 約 11.5〜11.8 秒 |
+| `GpsBatchWriter`（25 枚ずつ、4 並列、書き込み後の検証込み。release ビルドのテスト 3 回） | 2.8〜3.4 秒（全件成功） |
+
+同じタグ引数で書いた HDR 写真 23 枚で、`ImageDataHash`・`MPImageType`・ゲインマップ画像の
+バイト列が書き込み前後で一致した。
+
 **この変更により exiftool（brew インストール）が外部依存として復活した**（§8 完了条件を参照）。
 検証結果は §7 に記載。
 
 ### 3.2 地図: Leaflet/OSM → MapKit
 
-SwiftUI `Map`（macOS 14+ API、本プロジェクトは macOS 15 なので使用可）で置換する。
+当初は SwiftUI `Map`（macOS 14+）で置換する想定だったが、`Map` は写真 1,000 枚規模でピンごとに
+View を作って重いため、`MKMapView` を `NSViewRepresentable` で包んで使う（`GeoMapView`）。
+軌跡とピンは入力が変わったときだけ差し替える。画面上での地図の速さは未計測。
 
 | 元機能 | MapKit 対応 |
 |--------|-------------|
-| GPX トラック線（白縁取り＋黒線 2 本描画） | `MapPolyline` を 2 本重ねる（stroke 幅 6 白 / 2 黒）。ポイント数十万件はポリライン用に間引き（Douglas-Peucker か単純間引き。マッチングは全点のまま） |
-| 写真ピン（赤/青 SVG） | `Annotation` ＋ SwiftUI カスタムビュー（選択状態で色切替） |
-| ピンクリック → 行選択 / 行クリック → ピン強調＋パン | 選択状態を ViewModel で共有し、`MapCameraPosition` を更新（ズーム維持でパン） |
-| 標準 / 衛星切替（OSM ⇔ Esri） | `.mapStyle(.standard)` ⇔ `.mapStyle(.hybrid)` をボタンでトグル |
-| トラック読み込み時の fitBounds | `MapCameraPosition.rect(...)` に境界矩形＋パディングを設定 |
+| GPX トラック線（白縁取り＋黒線 2 本描画） | ポリラインのオーバーレイを白・黒の 2 本重ねる。描画用には Core の `TrackGeometry.decimate` で最大 5,000 点へ等間隔に間引く（先頭・末尾は残す。マッチングは全点のまま） |
+| 写真ピン（赤/青 SVG） | `MKAnnotation` ＋ 専用の `MKAnnotationView`（選択状態で色切替。ピンはまとめず全件表示） |
+| ピンクリック → 行選択 / 行クリック → ピン強調＋パン | 選択状態を ViewModel で共有し、`MKMapView` の選択とセンターを更新（ズーム維持でパン） |
+| 標準 / 衛星切替（OSM ⇔ Esri） | `MKMapView` の地図種別を標準 ⇔ ハイブリッドにボタンでトグル |
+| トラック読み込み時の fitBounds | `TrackGeometry.region` で全点を収める範囲（余白 1.3 倍、180 度子午線またぎ対応）を求め、`setRegion` で表示。「全体表示」ボタンでも同じ範囲へ戻せる |
 
 ### 3.3 座標→タイムゾーン: geo-tz → オフライン Swift パッケージ
 
@@ -184,7 +219,10 @@ JPPhotoTools/
       │  ├─ GpxParser.swift         XMLParser で <trkpt> 抽出・UTC 昇順ソート・マージ
       │  ├─ ExifReader.swift        ImageIO 読み取り → PhotoItem 正規化
       │  ├─ Matcher.swift           バイナリサーチ・haversine・静止ギャップ補完
-      │  ├─ GpsWriter.swift         ImageIO 無劣化メタデータ書き込み
+      │  ├─ GpsWriter.swift         exiftool の書き込みタグ引数・単発書き込み・exiftool 検出
+      │  ├─ GpsBatchWriter.swift    exiftool を複数枚まとめて起動する一括書き込み（並列・再試行）
+      │  ├─ GpsVerifier.swift       書き込み後に ImageIO で読み直して照合
+      │  ├─ TrackGeometry.swift     地図用の軌跡の間引きと表示範囲の計算
       │  ├─ TimeZoneResolver.swift  座標→TZ 名→オフセット/現地時刻文字列
       │  ├─ GeoShutterLocator.swift ファイル名日付パースと期間フィルタ
       │  └─ Models.swift            GpxPoint / GpxData / PhotoItem / MatchResult / MatchOptions
@@ -230,7 +268,8 @@ struct MatchOptions: Sendable {
 - **GpxParser**: `XMLParser` デリゲートで `trkpt@lat/lon` と `<time>` `<ele>` を拾う。
   lat/lon/time が欠けた点は捨てる（元実装と同じ）。複数ファイルのマージ＋時刻ソートも Core
 - **ExifReader**: ImageIO で読み、`OffsetTimeOriginal ?? OffsetTime` のフォールバック順を維持
-- **GpsWriter**: §3.1 の方式。1 件 = 1 関数 `writeGps(to:lat:lon:ele:localRewrite:) throws`
+- **GpsWriter / GpsBatchWriter / GpsVerifier**: §3.1 の方式。`GpsWriter` はタグ引数と単発書き込み、
+  `GpsBatchWriter` が複数枚の一括書き込み、`GpsVerifier` が書き込み後の照合を受け持つ
 - **TimeZoneResolver**: §3.3 の方式。TZ 名が引けない座標（公海など）は日時書き換えを
   スキップして GPS のみ書く（元実装の `calcOffsetStr` 失敗時と同じ挙動）
 
@@ -256,7 +295,7 @@ struct MatchOptions: Sendable {
 - **テーブル**: SwiftUI `Table` ＋ `KeyPathComparator` でソート（既定: UTC 昇順）。
   状態列は色付き（ok=緑 / warning=橙 / error=赤 / skip=灰）
 - **D&D**: `.dropDestination(for: URL.self)` で `.gpx` のみ受け付け（重複パスは無視）
-- **付与**: 確認ダイアログ → ✓（ok）のみ順次書き込み → 進捗バー → `done`/`error` へ更新 →
+- **付与**: 確認ダイアログ → ✓（ok）のみ `GpsBatchWriter` で一括書き込み → 進捗バー → `done`/`error` へ更新 →
   成功/失敗集計を表示。書き込み中は操作ボタンを無効化（`setBusy` 相当）
 - **GeoShutter ボタン**: サイドバーに配置（自動読み込みの手動再実行）
 
@@ -307,6 +346,7 @@ struct MatchOptions: Sendable {
 | リスク | 影響 | 検証・対策 |
 |--------|------|-----------|
 | **ImageIO 書き込みの互換性**（最大のリスク・**顕在化**） | Sony 機 HDR の Gain Map（MPF 補助画像）が壊れる（`MPImageType` が `Undefined` 化）。MakerNotes・画素本体・GPS/日時は無劣化だが HDR 表示が失われる実害あり | 実写真（HDR 撮影）で ImageIO 書き込み結果を検証し、Gain Map 破壊を確認。回避策なしと判断し、**書き込みは exiftool（`-overwrite_original`）に戻した**（読み取りは ImageIO のまま維持）。再検証: `A1_07217.jpg` の複製で `exiftool -j -a -G1` diff により GPS/DateTimeOriginal/Offset 系タグのみが変化し、`MPImage2: Gain Map Image` を含む他タグ・ファイルサイズが完全一致することを確認済み |
+| 書き込みの速さと確実さ（高速化で顕在化） | 1 枚ごとの exiftool 起動は 280 枚で約 11.5〜11.8 秒かかる。まとめて起動すると、成功の取り違えや途中停止の見逃しが起こりうる | 一括書き込みにして 2.8〜3.4 秒（検証込み）に短縮（§3.1 の実測）。成否は 1 枚ずつ取り、書き込み後に ImageIO で読み直して照合する。HDR 写真 23 枚でゲインマップの保持（`ImageDataHash`・`MPImageType`・ゲインマップ画像のバイト列）を確認済み |
 | SwiftTimeZoneLookup の精度・ライセンス・サイズ | 誤った現地時刻の書き込み | GT1 で geo-tz と同一座標の結果比較（境界付近・DST 切替日を含む）。不適なら代替実装へ |
 | XMLParser の性能（60 万ポイント級 GPX） | 読み込みが遅い | ストリーミングパースで DOM を作らない。実測して遅ければ文字列スキャンに切替 |
 | MapKit に数十万点のポリライン | 描画が重い | 表示用のみ間引き（マッチングは全点）。写真ピンは高々数百件で問題なし |

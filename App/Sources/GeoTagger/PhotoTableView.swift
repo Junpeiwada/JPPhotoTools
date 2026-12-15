@@ -11,8 +11,13 @@ struct PhotoTableView: View {
         .init(\.utcTimeSortKey, order: .forward)
     ]
 
+    /// 並べ替え済みの行のキャッシュ。body の評価ごとに並べ替えると、行の選択だけでも全件を並べ直して画面が止まるため、
+    /// `results` か `sortOrder` が変わったときだけ計算し直して保持する。
+    /// 初回だけは未計算（nil）なので、その場で並べて返す（初回表示の前に空の表が見えないように）。
+    @State private var sortedCache: [MatchResult]?
+
     private var sortedResults: [MatchResult] {
-        results.sorted(using: sortOrder)
+        sortedCache ?? results.sorted(using: sortOrder)
     }
 
     var body: some View {
@@ -58,6 +63,16 @@ struct PhotoTableView: View {
                     .foregroundStyle(GeoTaggerFormat.statusColor(r.status))
             }
             .width(min: 90, ideal: 110)
+        }
+        // 付与中の status 更新も `results` の変化として拾う（MatchResult は Equatable）
+        .onAppear {
+            if sortedCache == nil { sortedCache = results.sorted(using: sortOrder) }
+        }
+        .onChange(of: results) { _, newValue in
+            sortedCache = newValue.sorted(using: sortOrder)
+        }
+        .onChange(of: sortOrder) { _, newValue in
+            sortedCache = results.sorted(using: newValue)
         }
     }
 }

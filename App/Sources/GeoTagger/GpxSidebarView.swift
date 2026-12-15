@@ -238,6 +238,39 @@ struct GpxSidebarView: View {
                 Text(summary)
                     .font(.caption)
             }
+
+            if !viewModel.applyFailures.isEmpty {
+                failureList
+            }
+        }
+    }
+
+    /// 付与に失敗した写真の一覧。件数が多くてもサイドバーが伸びないよう高さを抑えてスクロールさせ、
+    /// 行は LazyVStack で必要な分だけ描く。理由は長いので行内では 2 行までにし、全文はツールチップで読める。
+    private var failureList: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("失敗した写真（\(viewModel.applyFailures.count) 件）")
+                .font(.caption)
+                .foregroundStyle(Palette.danger)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 6) {
+                    ForEach(viewModel.applyFailures) { failure in
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(failure.fileName)
+                                .font(.caption)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Text(failure.reason)
+                                .font(.caption2)
+                                .foregroundStyle(Palette.danger)
+                                .lineLimit(2)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .help("\(failure.fileName)\n\(failure.reason)")
+                    }
+                }
+            }
+            .frame(maxHeight: 160)
         }
     }
 }
