@@ -2,8 +2,12 @@
   "name": "jpphototools",
   "version": "0.1.0",
   "private": true,
-  "description": "開発補助スクリプト用の package.json（アプリ本体は Swift/Xcode。依存なし）。VSCode の NPM SCRIPTS からリリースを実行するために置いている。",
+  "description": "開発補助スクリプト用の package.json（アプリ本体は Swift/Xcode。npm の依存はない）。VSCode の NPM SCRIPTS パネルからリリースやビルドをクリックで実行するために置いている。",
   "scripts": {
-    "release": "bash Tools/release.sh"
+    "release": "bash Tools/release.sh",
+    "generate": "cd App && xcodegen generate",
+    "build": "cd App && xcodegen generate && xcodebuild -project JPPhotoTools.xcodeproj -scheme JPPhotoTools -configuration Debug -destination 'platform=macOS' -derivedDataPath \"$HOME/Library/Caches/JPPhotoTools-build\" build",
+    "test": "for p in Packages/GeoTaggerCore Packages/RawTrashCore Packages/PhotoKitShared External/GainForge External/JpegResizer; do echo \"== $p\"; swift test --package-path \"$p\" || exit 1; done",
+    "run": "open \"$HOME/Library/Caches/JPPhotoTools-build/Build/Products/Debug/JPPhotoTools.app\""
   }
 }

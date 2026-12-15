@@ -53,6 +53,18 @@ GainForge と JpegResizer は両方とも `AppViewModel` / `FileItem` などの*
 
 ## コマンド
 
+### npm スクリプト（VSCode の NPM SCRIPTS パネル用）
+
+ルートの [package.json](package.json) は開発補助コマンドの入れ物で、npm の依存はない。`build` の出力先はリポジトリの外（`~/Library/Caches/JPPhotoTools-build`）:
+
+```sh
+npm run generate           # xcodegen generate
+npm run build              # generate + Debug ビルド
+npm run test               # テストを持つ全パッケージの swift test
+npm run run                # ビルド済みアプリを起動
+npm run release -- 1.2.0   # リリース発火（バージョン省略時は対話で尋ねる）
+```
+
 ### GUI（Xcode）
 
 ```sh
