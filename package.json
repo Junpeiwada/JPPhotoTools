@@ -7,7 +7,7 @@
     "release": "bash Tools/release.sh",
     "generate": "cd App && xcodegen generate",
     "build": "cd App && xcodegen generate && xcodebuild -project JPPhotoTools.xcodeproj -scheme JPPhotoTools -configuration Debug -destination 'platform=macOS' -derivedDataPath \"$HOME/Library/Caches/JPPhotoTools-build\" build",
-    "test": "for p in Packages/GeoTaggerCore Packages/RawTrashCore Packages/PhotoKitShared External/GainForge External/JpegResizer; do echo \"== $p\"; swift test --package-path \"$p\" || exit 1; done",
+    "test": "echo \"== Packages/GeoTaggerCore\" && swift test --package-path Packages/GeoTaggerCore --force-resolved-versions && for p in Packages/RawTrashCore Packages/PhotoKitShared External/GainForge External/JpegResizer; do echo \"== $p\"; swift test --package-path \"$p\" || exit 1; done",
     "run": "open \"$HOME/Library/Caches/JPPhotoTools-build/Build/Products/Debug/JPPhotoTools.app\""
   }
 }

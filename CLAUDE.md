@@ -88,10 +88,12 @@ cd App && xcodegen generate
 ロジックテストは Core パッケージ側にある（`RawTrashCore` / `GeoTaggerCore` / `PhotoKitShared` ほか）。各パッケージディレクトリで `swift test`:
 
 ```sh
-cd Packages/GeoTaggerCore && swift test
+cd Packages/GeoTaggerCore && swift test --force-resolved-versions   # 理由は下記
 cd Packages/RawTrashCore  && swift test
 cd Packages/PhotoKitShared && swift test
 ```
+
+`Packages/GeoTaggerCore/Package.resolved` は、アプリ本体のビルド（CI のリリースを含む）が **Sparkle の版を固定するためにも読む**（`.xcodeproj` は Git 管理外で、版の記録がここにしか残らないため）。素の `swift test` は Sparkle の記載を消してしまうので `--force-resolved-versions` を付ける。消えたままコミットすると、リリースに最新の Sparkle が入る（v1.0.6 で発生）。
 
 ### ドキュメントの目次生成
 
